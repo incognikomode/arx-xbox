@@ -1,0 +1,986 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index af0a0eb..0c58c50 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -308,7 +308,7 @@ endif()
+ # Win32 API
+ if(WIN32)
+ 	# Ensure we aren't using functionalities not found under Window XP SP1
+-	add_definitions(-D_WIN32_WINNT=0x0502)
++	add_definitions(-D_WIN32_WINNT=0x0A00)
+ 	# Define this so that we don't accitenally use ANSI functions
+ 	add_definitions(-DUNICODE)
+ 	add_definitions(-D_UNICODE)
+@@ -526,7 +526,7 @@ endif()
+ # warning C4245: 'initializing': conversion from 'int' to 'const boost::detail::mask_uint_t<8>::least', signed/unsigned mismatch
+ # warning C4245: 'initializing': conversion from 'int' to 'const boost::detail::mask_uint_t<16>::least', signed/unsigned mismatch
+ if(MSVC AND Boost_VERSION_MACRO LESS 106900)
+-	add_definitions(/wd4245)
++	add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4245>)
+ endif()
+ 
+ # glm
+@@ -1100,7 +1100,7 @@ set(INPUT_SOURCES
+ 	src/input/TextInput.cpp
+ )
+ set(INPUT_SDL1_SOURCES src/input/SDL1InputBackend.cpp)
+-set(INPUT_SDL2_SOURCES src/input/SDL2InputBackend.cpp)
++set(INPUT_SDL2_SOURCES src/input/SDL2InputBackend.cpp src/input/Gamepad.cpp)
+ 
+ set(IO_SOURCES
+ 	src/io/IniReader.cpp
+@@ -1279,6 +1279,11 @@ if(USE_OPENAL AND OPENAL_FOUND)
+ endif()
+ 
+ # Graphics
++if(WIN32)
++	list(APPEND GRAPHICS_SOURCES src/graphics/d3d11/D3D11Renderer.cpp)
++	list(APPEND ARX_LIBRARIES d3d11 dxgi d3dcompiler)
++	add_definitions(-DARX_HAVE_D3D11=1)
++endif()
+ if(ARX_HAVE_OPENGL)
+ 	list(APPEND GRAPHICS_SOURCES ${GRAPHICS_OPENGL_SOURCES})
+ 	if(EPOXY_FOUND)
+diff --git a/cmake/BuildType.cmake b/cmake/BuildType.cmake
+index 1811fd3..4d1dc69 100644
+--- a/cmake/BuildType.cmake
++++ b/cmake/BuildType.cmake
+@@ -59,19 +59,19 @@ if(MSVC)
+ 		
+ 		# TODO TEMP - disable very noisy warning
+ 		# Conversion from 'A' to 'B', possible loss of data
+-		add_definitions(/wd4244)
+-		add_definitions(/wd4267)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4244>)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4267>)
+ 		
+ 		# warning C4127: conditional expression is constant
+-		add_definitions(/wd4127)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4127>)
+ 		# warning C4201: nonstandard extension used: nameless struct/union
+-		add_definitions(/wd4201) # used in GLM
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4201>) # used in GLM
+ 		# warning C4324: 'xxx': structure was padded due to alignment specifier
+-		add_definitions(/wd4324)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4324>)
+ 		# warning C4701: potentially uninitialized local variable 'xxx' used
+-		add_definitions(/wd4701)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4701>)
+ 		# warning C4703: potentially uninitialized local pointer variable 'xxx' used
+-		add_definitions(/wd4703)
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/wd4703>)
+ 		
+ 	endif()
+ 	
+@@ -92,7 +92,7 @@ if(MSVC)
+ 		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /EHsc")
+ 		
+ 		# Disable RTTI
+-		add_definitions(/GR-) # No RTTI
++		add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/GR->) # No RTTI
+ 		if(CMAKE_VERSION VERSION_LESS 3.20)
+ 			foreach(flag_var CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE)
+ 				string(REGEX REPLACE "/GR( |$)" "" ${flag_var} "${${flag_var}}")
+@@ -134,7 +134,7 @@ if(MSVC)
+ 		
+ 	endforeach(flag_var)
+ 	
+-	add_definitions(/utf-8)
++	add_compile_options($<$<COMPILE_LANGUAGE:CXX,C>:/utf-8>)
+ 	
+ 	# Turn on standards compliant mode
+ 	# /Za is not compatible with /fp:fast, leave it off
+diff --git a/src/core/ArxGame.cpp b/src/core/ArxGame.cpp
+index b430ed8..44dcd3a 100644
+--- a/src/core/ArxGame.cpp
++++ b/src/core/ArxGame.cpp
+@@ -127,6 +127,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+ #include "gui/debug/DebugHudCulling.h"
+ #include "gui/hud/PlayerInventory.h"
+ 
++#include "input/Gamepad.h"
+ #include "input/Input.h"
+ #include "input/Keyboard.h"
+ 
+@@ -1155,7 +1156,7 @@ void ArxGame::doFrame() {
+ 	   && (CHANGE_LEVEL_ICON == ChangeLevelNow
+ 	       || config.input.quickLevelTransition == ChangeLevelImmediately
+ 	       || (config.input.quickLevelTransition == JumpToChangeLevel
+-	           && GInput->actionPressed(CONTROLS_CUST_JUMP)))) {
++	           && (GInput->actionPressed(CONTROLS_CUST_JUMP) || g_gamepad.pressed(Gamepad::A))))) {
+ 		// TODO allow binding the same key to multiple actions so that we can have a separate binding for this
+ 		benchmark::begin(benchmark::LoadLevel);
+ 		LogDebug("teleport to " << g_teleportToArea << " " << TELEPORT_TO_POSITION << " " << TELEPORT_TO_ANGLE);
+@@ -1503,9 +1504,50 @@ void ArxGame::updateTime() {
+ 
+ void ArxGame::updateInput() {
+ 
++	// What the controller's buttons do depends on what the player is doing
++	if(ARXmenu.mode() != Mode_InGame) {
++		g_gamepad.setContext(Gamepad::Menu);
++	} else if(player.doingmagic == 2) {
++		g_gamepad.setContext(Gamepad::Magic);
++	} else if(TRUE_PLAYER_MOUSELOOK_ON) {
++		g_gamepad.setContext(Gamepad::Look);
++	} else {
++		g_gamepad.setContext(Gamepad::Cursor);
++	}
++	
++	g_gamepad.setCarrying(g_draggedEntity != nullptr);
++	
+ 	// Update input
+ 	GInput->update(toMsf(g_platformTime.lastFrameDuration()));
+ 	
++	if(ARXmenu.mode() == Mode_CharacterCreation && g_gamepad.step() != Vec2i(0)) {
++		// From one icon of the character sheet to the next
++		struct Row { float y; int count; float x[4]; };
++		static const Row rows[] = {
++			{ 129.f, 4, { 350.f, 387.f, 423.f, 460.f } }, // attributes
++			{ 211.f, 3, { 358.f, 406.f, 453.f, 0.f } }, // skills
++			{ 265.f, 3, { 358.f, 406.f, 453.f, 0.f } },
++			{ 318.f, 3, { 358.f, 406.f, 453.f, 0.f } },
++			{ 437.f, 3, { 176.f, 351.f, 495.f, 0.f } }, // buttons below the book
++		};
++		Vec2f pos = g_gamepad.pointer() / g_sizeRatio;
++		int row = 0;
++		for(int i = 1; i < 5; i++) {
++			if(std::abs(rows[i].y - pos.y) < std::abs(rows[row].y - pos.y)) {
++				row = i;
++			}
++		}
++		row = std::max(0, std::min(4, row + int(g_gamepad.step().y)));
++		int column = 0;
++		for(int i = 1; i < rows[row].count; i++) {
++			if(std::abs(rows[row].x[i] - pos.x) < std::abs(rows[row].x[column] - pos.x)) {
++				column = i;
++			}
++		}
++		column = std::max(0, std::min(rows[row].count - 1, column + int(g_gamepad.step().x)));
++		g_gamepad.setPointer(Vec2f(rows[row].x[column], rows[row].y) * g_sizeRatio);
++	}
++	
+ 	if(ARXmenu.mode() == Mode_InGame) {
+ 		
+ 		// Handle double clicks.
+diff --git a/src/game/Spells.cpp b/src/game/Spells.cpp
+index bdb95d0..c5d6e99 100644
+--- a/src/game/Spells.cpp
++++ b/src/game/Spells.cpp
+@@ -108,6 +108,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+ 
+ #include "graphics/spells/Spells05.h"
+ 
++#include "input/Gamepad.h"
+ #include "input/Input.h"
+ 
+ #include "io/resource/ResourcePath.h"
+@@ -582,7 +583,12 @@ void ARX_SPELLS_ManageMagic() {
+ 		ARX_SPELLS_ResetRecognition();
+ 	} else if(ARX_FLARES_broken == 2) {
+ 
+-		if(!config.input.useAltRuneRecognition) {
++		if(std::string rune = g_gamepad.takeRune(); !rune.empty()) {
++			// Drawn on the D-pad, so the directions are known exactly
++			spellRecognitionPointsReset();
++			SpellMoves = std::move(rune);
++			ARX_SPELLS_AnalyseSYMBOL();
++		} else if(!config.input.useAltRuneRecognition) {
+ 			ARX_SPELLS_Analyse();
+ 			if(!SpellMoves.empty())
+ 				ARX_SPELLS_AnalyseSYMBOL();
+diff --git a/src/gui/Interface.cpp b/src/gui/Interface.cpp
+index ca1cfde..210c04e 100644
+--- a/src/gui/Interface.cpp
++++ b/src/gui/Interface.cpp
+@@ -107,6 +107,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+ #include "gui/hud/PlayerInventory.h"
+ #include "gui/hud/SecondaryInventory.h"
+ 
++#include "input/Gamepad.h"
+ #include "input/Input.h"
+ #include "input/Keyboard.h"
+ 
+@@ -634,6 +635,169 @@ void ARX_INTERFACE_setCombatMode(ARX_INTERFACE_COMBAT_MODE i) {
+ 	}
+ }
+ 
++//! Put the item and everything else at the same spot into the inventory
++static void takeItemsAtCursor() {
++	
++	if(FlyingOverIO->ioflags & IO_GOLD) {
++		ARX_SOUND_PlayInterface(g_snd.GOLD);
++	}
++	
++	ARX_SOUND_PlayInterface(g_snd.INVSTD);
++	
++	while(FlyingOverIO && entities.player()->inventory->insert(FlyingOverIO)) {
++		FlyingOverIO = InterClick(DANAEMouse);
++		ARX_INVENTORY_IdentifyIO(FlyingOverIO);
++	}
++	// If there is no space, leave the item where it is
++	
++	FlyingOverIO = nullptr;
++	
++}
++
++//! Controller buttons that do more than trigger an action
++static void manageGamepad() {
++	
++	static bool s_pointAtFirstSlot = false;
++	static bool s_wasInMenu = true; // or using the mouse
++	static PlatformInstant s_interactStart = 0;
++	
++	if(ARXmenu.mode() != Mode_InGame) {
++		s_wasInMenu = true;
++		return;
++	}
++	
++	if(!g_gamepad.active()) {
++		s_wasInMenu = true;
++		return;
++	}
++	
++	if(s_wasInMenu) {
++		// Without a mouse there is no reason to come back from the menu with a free cursor
++		s_wasInMenu = false;
++		if(!(player.Interface & INTER_PLAYERBOOK) && !g_note.isOpen()) {
++			TRUE_PLAYER_MOUSELOOK_ON = true;
++			SLID_START = g_platformTime.frameStart();
++		}
++	}
++	
++	if(BLOCK_PLAYER_CONTROLS) {
++		return;
++	}
++	
++	if(g_gamepad.aimAssist()) {
++		Entity * closest = nullptr;
++		for(Entity & entity : entities.inScene(IO_ITEM)) {
++			if(entity.show == SHOW_FLAG_IN_SCENE && !(g_gamepad.aimAssistSmall() && (entity.ioflags & IO_MOVABLE))
++			   && (!closest || fartherThan(closest->pos, g_playerCamera.m_pos, glm::distance(entity.pos, g_playerCamera.m_pos)))) {
++				closest = &entity;
++			}
++		}
++		if(closest) {
++			Camera camera;
++			camera.m_pos = g_playerCamera.m_pos;
++			camera.lookAt(closest->pos - Vec3f(0.f, 3.f, 0.f));
++			player.desiredangle = player.angle = camera.angle;
++		}
++	}
++	
++	if(g_gamepad.context() == Gamepad::Look && g_draggedEntity) {
++		
++		// Carrying something around, A puts it down
++		s_interactStart = 0;
++		
++	} else if(g_gamepad.context() == Gamepad::Look) {
++		
++		if(g_gamepad.pressed(Gamepad::Back) || g_gamepad.pressed(Gamepad::Left) || g_gamepad.pressed(Gamepad::Right)) {
++			ARX_INTERFACE_setCombatMode(COMBAT_MODE_OFF);
++			TRUE_PLAYER_MOUSELOOK_ON = false;
++			s_pointAtFirstSlot = true;
++			return;
++		}
++		
++		// RT also draws the weapon
++		if(g_gamepad.pressed(Gamepad::RT) && !(player.Interface & INTER_COMBATMODE) && !COMBINE && !LOOKING_FOR_SPELL_TARGET) {
++			ARX_INTERFACE_setCombatMode(COMBAT_MODE_DRAW_WEAPON);
++		}
++		
++		// A: tap to take, open or talk, hold on an item to use it right away
++		if(g_gamepad.pressed(Gamepad::A)) {
++			s_interactStart = g_platformTime.frameStart();
++			if(COMBINE || COMBINEGOLD || LOOKING_FOR_SPELL_TARGET) {
++				EERIEMouseButton |= 1;
++				s_interactStart = 0;
++			} else if(!(FlyingOverIO && (FlyingOverIO->ioflags & IO_ITEM))) {
++				EERIEMouseButton |= 4;
++				s_interactStart = 0;
++			}
++		} else if(g_gamepad.held(Gamepad::A)) {
++			if(s_interactStart != 0 && g_platformTime.frameStart() - s_interactStart > 450ms) {
++				s_interactStart = 0;
++				if(FlyingOverIO && (FlyingOverIO->ioflags & IO_ITEM)) {
++					SendIOScriptEvent(entities.player(), FlyingOverIO, SM_INVENTORYUSE);
++				}
++			}
++		} else if(g_gamepad.released(Gamepad::A)) {
++			EERIEMouseButton &= ~(1 | 4);
++			if(s_interactStart != 0 && FlyingOverIO && (FlyingOverIO->ioflags & IO_ITEM)) {
++				SendIOScriptEvent(entities.player(), FlyingOverIO, SM_CLICKED);
++				if(FlyingOverIO && !(FlyingOverIO->ioflags & IO_MOVABLE)) {
++					takeItemsAtCursor();
++				} else if(FlyingOverIO) {
++					// Too large for the inventory
++					FlyingOverIO->ioflags &= ~IO_UNDERWATER;
++					setDraggedEntity(FlyingOverIO);
++					ARX_PLAYER_Remove_Invisibility();
++					ARX_SOUND_PlayInterface(g_snd.INVSTD);
++					g_gamepad.keepCarrying();
++				}
++			}
++			s_interactStart = 0;
++		}
++		
++	} else if(g_gamepad.context() == Gamepad::Cursor) {
++		
++		if(s_pointAtFirstSlot && (player.Interface & INTER_INVENTORY)) {
++			s_pointAtFirstSlot = false;
++			g_gamepad.setPointer(Vec2f(g_size.width() * 0.5f - 320.f * g_playerInventoryHud.slotPitch() / 32.f, g_size.height())
++			                     + g_playerInventoryHud.slotPitch() / 32.f * Vec2f(35.f + 7.f + 16.f, -101.f + 6.f + 16.f));
++		}
++		
++		// The D-pad goes from slot to slot
++		if(g_gamepad.step() != Vec2i(0)) {
++			g_gamepad.setPointer(g_gamepad.pointer() + Vec2f(g_gamepad.step()) * g_playerInventoryHud.slotPitch());
++		}
++		
++		// Y: combine the item with something else
++		if(g_gamepad.pressed(Gamepad::Y)) {
++			EERIEMouseButton |= 4;
++		} else if(g_gamepad.released(Gamepad::Y)) {
++			EERIEMouseButton &= ~4;
++		}
++		
++		bool close = g_gamepad.pressed(Gamepad::B);
++		if(g_gamepad.pressed(Gamepad::Back)) {
++			// Back goes from the inventory to the book, then closes both
++			if((player.Interface & INTER_PLAYERBOOK) || g_note.isOpen()) {
++				close = true;
++			} else {
++				g_playerBook.toggle();
++			}
++		}
++		
++		if(close && !g_draggedEntity) {
++			s_pointAtFirstSlot = false;
++			g_playerBook.close();
++			ARX_INTERFACE_NoteClose();
++			g_secondaryInventoryHud.close();
++			TRUE_PLAYER_MOUSELOOK_ON = true;
++			SLID_START = g_platformTime.frameStart();
++			bForceEscapeFreeLook = false;
++		}
++		
++	}
++	
++}
++
+ long CSEND = 0;
+ long MOVE_PRECEDENCE = 0;
+ 
+@@ -643,6 +807,8 @@ void ArxGame::managePlayerControls() {
+ 	
+ 	ARX_PROFILE_FUNC();
+ 	
++	manageGamepad();
++	
+ 	if(eeMouseDoubleClick1() && !(player.Interface & INTER_COMBATMODE) && !player.doingmagic
+ 	   && !g_secondaryInventoryHud.containsPos(DANAEMouse) && !g_playerInventoryHud.containsPos(DANAEMouse)
+ 	   && !g_cursorOverBook && eMouseState != MOUSE_IN_NOTE) {
+@@ -1679,6 +1845,12 @@ void ArxGame::manageEditorControls() {
+ 			if(s_dragDistance + glm::length(Vec2f(DANAEMouse - g_dragStartPos)) > 5.f) {
+ 				DRAGGING = true;
+ 			}
++			if(g_gamepad.active() && g_gamepad.context() == Gamepad::Cursor && !COMBINE
++			   && ((g_playerInventoryHud.containsPos(DANAEMouse) && g_playerInventoryHud.getObj(DANAEMouse))
++			       || (g_secondaryInventoryHud.containsPos(DANAEMouse) && g_secondaryInventoryHud.getObj(DANAEMouse)))) {
++				// No need to move first
++				DRAGGING = true;
++			}
+ 		}
+ 	} else {
+ 		DRAGGING = false;
+@@ -1742,19 +1914,7 @@ void ArxGame::manageEditorControls() {
+ 		   && !ARX_INTERFACE_MouseInBook()
+ 		) {
+ 			
+-			if(FlyingOverIO->ioflags & IO_GOLD) {
+-				ARX_SOUND_PlayInterface(g_snd.GOLD);
+-			}
+-			
+-			ARX_SOUND_PlayInterface(g_snd.INVSTD);
+-			
+-			while(FlyingOverIO && entities.player()->inventory->insert(FlyingOverIO)) {
+-				FlyingOverIO = InterClick(DANAEMouse);
+-				ARX_INVENTORY_IdentifyIO(FlyingOverIO);
+-			}
+-			// If there is no space, leave the item where it is
+-			
+-			FlyingOverIO = nullptr;
++			takeItemsAtCursor();
+ 		}
+ 	}
+ 	
+diff --git a/src/gui/MainMenu.cpp b/src/gui/MainMenu.cpp
+index 78bd2a0..f9e426b 100644
+--- a/src/gui/MainMenu.cpp
++++ b/src/gui/MainMenu.cpp
+@@ -21,7 +21,9 @@
+ 
+ #include <algorithm>
+ #include <functional>
++#include <cmath>
+ #include <iomanip>
++#include <limits>
+ #include <memory>
+ #include <numeric>
+ #include <string>
+@@ -66,6 +68,7 @@
+ #include "graphics/font/Font.h"
+ #include "graphics/data/TextureContainer.h"
+ 
++#include "input/Gamepad.h"
+ #include "input/Input.h"
+ #include "input/Keyboard.h"
+ 
+@@ -189,6 +192,20 @@ public:
+ 	
+ 	void focus() override {
+ 		MenuPage::focus();
++		if(g_gamepad.active()) {
++			// There may be no keyboard to enter a name with
++			if(m_savegame == SavegameHandle()) {
++				size_t number = 1;
++				std::string name;
++				do {
++					name = "Quest " + std::to_string(number++);
++				} while(std::any_of(savegames.begin(), savegames.end(), [&name](SavegameHandle save) {
++					return savegames[save].name == name;
++				}));
++				m_textbox->setText(name);
++			}
++			return;
++		}
+ 		activate(m_textbox);
+ 	}
+ 	
+@@ -923,6 +940,7 @@ public:
+ 				switch(pos) {
+ 					case 0:  config.video.renderer = "auto"; break;
+ 					case 1:  config.video.renderer = "OpenGL";  break;
++					case 2:  config.video.renderer = "Direct3D 11"; break;
+ 					default: arx_unreachable();
+ 				}
+ 			};
+@@ -932,6 +950,10 @@ public:
+ 			if(config.video.renderer == "OpenGL") {
+ 				slider->selectLast();
+ 			}
++			slider->addEntry("Direct3D 11");
++			if(config.video.renderer == "Direct3D 11") {
++				slider->selectLast();
++			}
+ 			addCenter(std::move(slider));
+ 		}
+ 		
+@@ -1925,12 +1947,131 @@ void MainMenu::init() {
+ 	
+ }
+ 
++//! Let the D-pad jump from entry to entry
++void MainMenu::updateGamepad() {
++	
++	static PlatformInstant s_lastUpdate = 0;
++	bool entered = (g_platformTime.frameStart() - s_lastUpdate > 500ms);
++	
++	if(!g_gamepad.active()) {
++		return;
++	}
++	s_lastUpdate = g_platformTime.frameStart();
++	
++	std::vector<Widget *> entries;
++	auto add = [&entries](Widget & widget) {
++		if(widget.isEnabled() && widget.type() != WidgetType_Spacer && widget.type() != WidgetType_Panel
++		   && widget.getWidgetAt(widget.m_rect.center())) {
++			entries.push_back(&widget);
++		}
++	};
++	
++	MenuPage * page = m_window ? m_window->currentPage() : nullptr;
++	if(page) {
++		for(Widget & widget : page->children()) {
++			add(widget);
++		}
++	}
++	
++	bool pageClosed = (!page && m_gamepadPage);
++	if(page != m_gamepadPage) {
++		// A page was opened: go to its first entry
++		m_gamepadPage = page;
++		m_gamepadWidget = nullptr;
++		if(page && !entries.empty()) {
++			m_gamepadWidget = *std::min_element(entries.begin(), entries.end(), [](Widget * a, Widget * b) {
++				return a->m_rect.top < b->m_rect.top;
++			});
++			if(page->id() == Page_SaveConfirm) {
++				m_gamepadWidget = *std::max_element(entries.begin(), entries.end(), [](Widget * a, Widget * b) {
++					return a->m_rect.right + a->m_rect.bottom < b->m_rect.right + b->m_rect.bottom;
++				});
++			}
++		}
++	}
++	
++	static bool s_slotChosen = false;
++	if(page && page->id() == Page_Load && !entries.empty()) {
++		Widget * load = *std::max_element(entries.begin(), entries.end(), [](Widget * a, Widget * b) {
++			return a->m_rect.right + a->m_rect.bottom < b->m_rect.right + b->m_rect.bottom;
++		});
++		if(s_slotChosen && load->type() != WidgetType_SaveSlot) {
++			// A game was selected, now it can be loaded
++			m_gamepadWidget = load;
++			s_slotChosen = false;
++		}
++		if(g_gamepad.released(Gamepad::A) && m_gamepadWidget && m_gamepadWidget->type() == WidgetType_SaveSlot) {
++			s_slotChosen = true;
++		}
++	} else {
++		s_slotChosen = false;
++	}
++	
++	for(Widget & widget : m_widgets.widgets()) {
++		add(widget);
++	}
++	
++	if(g_gamepad.pointerMoved() || std::find(entries.begin(), entries.end(), m_gamepadWidget) == entries.end()) {
++		m_gamepadWidget = nullptr;
++	}
++	
++	if((entered || pageClosed) && !entries.empty()) {
++		m_gamepadWidget = entries.front();
++	}
++	
++	Vec2f from = m_gamepadWidget ? m_gamepadWidget->m_rect.center() : g_gamepad.pointer();
++	
++	Vec2f step(g_gamepad.step());
++	Widget * current = m_gamepadWidget;
++	if(!current) {
++		for(Widget * entry : entries) {
++			if(entry->m_rect.contains(from)) {
++				current = entry;
++			}
++		}
++	}
++	if(step.y == 0.f && current && (current->type() == WidgetType_Slider || current->type() == WidgetType_CycleText)) {
++		step.x = 0.f; // Left and right change the value
++	}
++	
++	if(step != Vec2f(0.f)) {
++		float best = std::numeric_limits<float>::max();
++		for(Widget * entry : entries) {
++			if(entry == current) {
++				continue;
++			}
++			// Measure to the closest point so that wide entries are not further away than narrow ones
++			Vec2f to = entry->m_rect.center();
++			if(step.y != 0.f) {
++				to.x = glm::clamp(from.x, entry->m_rect.left, entry->m_rect.right);
++			} else {
++				to.y = glm::clamp(from.y, entry->m_rect.top, entry->m_rect.bottom);
++			}
++			Vec2f d = to - from;
++			float along = (step.y != 0.f) ? d.y * step.y : d.x * step.x;
++			float across = std::abs((step.y != 0.f) ? d.x : d.y);
++			if(along > 1.f && along + 3.f * across < best) {
++				best = along + 3.f * across;
++				m_gamepadWidget = entry;
++			}
++		}
++	}
++	
++	if(m_gamepadWidget) {
++		// Pages slide in, so keep following
++		g_gamepad.setPointer(m_gamepadWidget->m_rect.center());
++	}
++	
++}
++
+ void MainMenu::update() {
+ 	
+ 	if(m_resumeGame) {
+ 		m_resumeGame->setEnabled(g_canResumeGame || !savegames.empty());
+ 	}
+ 	
++	updateGamepad();
++	
+ 	m_selected = m_widgets.getWidgetAt(Vec2f(GInput->getMousePosition()));
+ 	
+ 	if(m_selected && GInput->getMouseButton(Mouse::Button_0)) {
+diff --git a/src/gui/MainMenu.h b/src/gui/MainMenu.h
+index 8f4840b..bec2e27 100644
+--- a/src/gui/MainMenu.h
++++ b/src/gui/MainMenu.h
+@@ -28,6 +28,8 @@
+ #include "math/Types.h"
+ 
+ 
++class MenuPage;
++
+ class MainMenu {
+ 	
+ public:
+@@ -67,6 +69,10 @@ private:
+ 	
+ 	Widget * m_selected;
+ 	
++	void updateGamepad();
++	Widget * m_gamepadWidget = nullptr;
++	const MenuPage * m_gamepadPage = nullptr;
++	
+ };
+ 
+ extern MainMenu * g_mainMenu;
+diff --git a/src/gui/MenuWidgets.h b/src/gui/MenuWidgets.h
+index 3506099..8e908d7 100644
+--- a/src/gui/MenuWidgets.h
++++ b/src/gui/MenuWidgets.h
+@@ -82,6 +82,7 @@ public:
+ 	
+ 	MENUSTATE currentPageId() const { return m_currentPage ? m_currentPage->id() : Page_None; }
+ 	
++	MenuPage * currentPage() const { return m_currentPage; }
+ 	void setCurrentPage(MENUSTATE id);
+ 	
+ 	MenuPage * getPage(MENUSTATE id) const;
+diff --git a/src/gui/hud/PlayerInventory.h b/src/gui/hud/PlayerInventory.h
+index d1664b3..f688224 100644
+--- a/src/gui/hud/PlayerInventory.h
++++ b/src/gui/hud/PlayerInventory.h
+@@ -66,6 +66,10 @@ public:
+ 	
+ 	void init();
+ 	Vec2f anchorPosition();
++	//! Size of an inventory slot on the screen
++	float slotPitch() const { return m_slotSize.x * m_scale; }
++	//! Middle of the first slot of the current bag
++	Vec2f firstSlot() { return anchorPosition() + (m_slotSpacing + m_slotSize * 0.5f) * m_scale; }
+ 	void update();
+ 	void updateRect();
+ 	bool updateInput();
+diff --git a/src/input/Input.cpp b/src/input/Input.cpp
+index 9e300cd..07750df 100644
+--- a/src/input/Input.cpp
++++ b/src/input/Input.cpp
+@@ -44,6 +44,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+ //
+ // Copyright (c) 1999-2001 ARKANE Studios SA. All rights reserved
+ 
++#include "input/Gamepad.h"
+ #include "input/Input.h"
+ 
+ #include <algorithm>
+@@ -429,13 +430,15 @@ void Input::setMousePosAbs(const Vec2s & mousePos) {
+ 		backend->setAbsoluteMouseCoords(mousePos.x, mousePos.y);
+ 	}
+ 	
+-	m_lastMousePosition = iMouseA = mousePos;
++	m_lastMousePosition = m_backendMousePosition = iMouseA = mousePos;
++	g_gamepad.setPointer(Vec2f(mousePos));
+ }
+ 
+ void Input::update(float time) {
+ 
+ 	backend->update();
+-
++	g_gamepad.update(time * 0.001f, Vec2f(mainApp->getWindow()->getSize()));
++	
+ 	bool keyJustPressed = false;
+ 	iKeyId = -1;
+ 	int modifier = 0;
+@@ -488,6 +491,11 @@ void Input::update(float time) {
+ 		int iNumUnClick;
+ 		backend->getMouseButtonClickCount(buttonId, iNumClick, iNumUnClick);
+ 		
++		if(buttonId == Mouse::Button_0 && g_gamepad.context() == Gamepad::Menu) {
++			iNumClick += int(g_gamepad.pressed(Gamepad::A));
++			iNumUnClick += int(g_gamepad.released(Gamepad::A));
++		}
++		
+ 		iOldNumClick[i] += iNumClick + iNumUnClick;
+ 		
+ 		if(!bMouseButton[i] && iOldNumClick[i] == iNumUnClick) {
+@@ -536,7 +544,16 @@ void Input::update(float time) {
+ 	Vec2s newMousePosition(absX, absY);
+ 	
+ 	Vec2i wndSize = mainApp->getWindow()->getSize();
+-	if(absX >= 0 && absX < wndSize.x && absY >= 0 && absY < wndSize.y) {
++	if(g_gamepad.active() && m_mouseMode == Mouse::Absolute && !g_gamepad.pointerMoved()
++	   && m_backendMousePosition != newMousePosition) {
++		// The real mouse takes over again
++		g_gamepad.setInactive();
++	}
++	m_backendMousePosition = newMousePosition;
++	if(g_gamepad.active()) {
++		iMouseA = (m_mouseMode == Mouse::Absolute) ? Vec2s(g_gamepad.pointer()) : Vec2s(wndSize / s32(2));
++		mouseInWindow = true;
++	} else if(absX >= 0 && absX < wndSize.x && absY >= 0 && absY < wndSize.y) {
+ 		
+ 		// Use the absolute mouse position reported by the backend, as is
+ 		if(m_mouseMode == Mouse::Absolute) {
+@@ -577,6 +594,9 @@ void Input::update(float time) {
+ 			m_mouseMovement = speed * (time * 0.14f);
+ 		}
+ 		
++		// The controller has its own response curve, but follows the sensitivity setting
++		m_mouseMovement += g_gamepad.look() * (float(config.input.mouseSensitivity) + 4.f) * 0.1f;
++		
+ 		if(m_invertMouseY) {
+ 			m_mouseMovement.y *= -1.f;
+ 		}
+@@ -746,22 +766,26 @@ void Input::setInvertMouseY(bool invert) {
+ 	m_invertMouseY = invert;
+ }
+ 
++bool Input::isKeyDown(int keyId) const {
++	return backend->isKeyboardKeyPressed(keyId) || g_gamepad.key(keyId);
++}
++
+ bool Input::isKeyPressed(int keyId) const {
+ 	arx_assert(keyId >= Keyboard::KeyBase && keyId < Keyboard::KeyMax);
+ 
+-	return backend->isKeyboardKeyPressed(keyId);
++	return isKeyDown(keyId);
+ }
+ 
+ bool Input::isKeyPressedNowPressed(int keyId) const {
+ 	arx_assert(keyId >= Keyboard::KeyBase && keyId < Keyboard::KeyMax);
+ 
+-	return backend->isKeyboardKeyPressed(keyId) && (keysStates[keyId] == 1);
++	return isKeyDown(keyId) && (keysStates[keyId] == 1);
+ }
+ 
+ bool Input::isKeyPressedNowUnPressed(int keyId) const {
+ 	arx_assert(keyId >= Keyboard::KeyBase && keyId < Keyboard::KeyMax);
+ 
+-	return !backend->isKeyboardKeyPressed(keyId) && (keysStates[keyId] == 1);
++	return !isKeyDown(keyId) && (keysStates[keyId] == 1);
+ }
+ 
+ void Input::startTextInput(const Rect & box, TextInputHandler * handler) {
+@@ -827,6 +851,10 @@ int Input::getMouseButtonClicked() const {
+ 
+ bool Input::actionNowPressed(ControlAction actionId) const {
+ 	
++	if(g_gamepad.actionPressed(actionId)) {
++		return true;
++	}
++	
+ 	for(size_t j = 0; j < std::size(config.actions[actionId].key); j++) {
+ 		
+ 		InputKeyId key = config.actions[actionId].key[j];
+@@ -873,6 +901,10 @@ bool Input::actionPressed(ControlAction actionId) const {
+ 		return false;
+ 	}
+ 	
++	if(g_gamepad.actionHeld(actionId)) {
++		return true;
++	}
++	
+ 	for(size_t j = 0; j < std::size(config.actions[actionId].key); j++) {
+ 		
+ 		InputKeyId key = config.actions[actionId].key[j];
+@@ -968,6 +1000,10 @@ bool Input::actionPressed(ControlAction actionId) const {
+ 
+ bool Input::actionNowReleased(ControlAction actionId) const {
+ 	
++	if(g_gamepad.actionReleased(actionId)) {
++		return true;
++	}
++	
+ 	for(size_t j = 0; j < std::size(config.actions[actionId].key); j++) {
+ 		
+ 		InputKeyId key = config.actions[actionId].key[j];
+diff --git a/src/input/Input.h b/src/input/Input.h
+index 1b02307..7d16e93 100644
+--- a/src/input/Input.h
++++ b/src/input/Input.h
+@@ -174,6 +174,7 @@ public:
+ private:
+ 	
+ 	void centerMouse();
++	bool isKeyDown(int keyId) const; // on the keyboard or the controller
+ 	
+ 	class InputBackend * backend;
+ 	
+@@ -184,6 +185,7 @@ private:
+ 	Vec2f m_mouseMovement;
+ 	Vec2s iMouseA;
+ 	Vec2s m_lastMousePosition;
++	Vec2s m_backendMousePosition = Vec2s(0);
+ 	bool  mouseInWindow;
+ 	
+ 	float m_mouseSensitivity;
+diff --git a/src/io/fs/FileStream.cpp b/src/io/fs/FileStream.cpp
+index a59683b..feb0f6b 100644
+--- a/src/io/fs/FileStream.cpp
++++ b/src/io/fs/FileStream.cpp
+@@ -24,16 +24,46 @@
+ #include "platform/Platform.h"
+ #include "platform/WindowsUtils.h"
+ 
++#if ARX_PLATFORM == ARX_PLATFORM_WIN32
++#include <fcntl.h>
++#include <io.h>
++#include <windows.h>
++#endif
++
+ namespace fs {
+ 
+ #if ARX_PLATFORM == ARX_PLATFORM_WIN32 && ARX_HAVE_CXX17_FSTREAM_WCHAR
+ 
+-ifstream::ifstream(const path & p, openmode mode)
+-	: std::ifstream(platform::WinPath(p), mode)
+-{ }
++/*!
++ * Universal Windows apps can only open files outside of their own folders using special functions.
++ * These are used by our \ref CreateFileW there but not by the C++ standard library, so open the file ourselves.
++ */
++static std::ifstream openUsingHandle(const path & p) {
++	HANDLE handle = CreateFileW(platform::WinPath(p), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
++	                            FILE_ATTRIBUTE_NORMAL, nullptr);
++	if(handle == INVALID_HANDLE_VALUE) {
++		return { };
++	}
++	int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
++	if(descriptor < 0) {
++		CloseHandle(handle);
++		return { };
++	}
++	return std::ifstream(_fdopen(descriptor, "rb"));
++}
++
++ifstream::ifstream(const path & p, openmode mode) {
++	open(p, mode);
++}
+ 
+ void ifstream::open(const path & p, openmode mode) {
+ 	std::ifstream::open(platform::WinPath(p), mode);
++	if(!is_open()) {
++		std::ifstream file = openUsingHandle(p);
++		if(file.is_open()) {
++			static_cast<std::ifstream &>(*this) = std::move(file);
++		}
++	}
+ }
+ 
+ ofstream::ofstream(const path & p, openmode mode)
+diff --git a/src/window/SDL2Window.cpp b/src/window/SDL2Window.cpp
+index 44d9da6..2626690 100644
+--- a/src/window/SDL2Window.cpp
++++ b/src/window/SDL2Window.cpp
+@@ -52,6 +52,9 @@
+ #include "gui/Credits.h"
+ #include "graphics/opengl/GLDebug.h"
+ #include "graphics/opengl/OpenGLRenderer.h"
++#if ARX_HAVE_D3D11
++#include "graphics/d3d11/D3D11Renderer.h"
++#endif
+ #include "input/SDL2InputBackend.h"
+ #include "io/log/Logger.h"
+ #include "math/Rectangle.h"
+@@ -82,6 +85,13 @@ SDL2Window::SDL2Window()
+ 	, m_sdlVersion(0)
+ 	, m_sdlSubsystem(ARX_SDL_SYSWM_UNKNOWN)
+ {
++	#if ARX_HAVE_D3D11
++	if(config.video.renderer == "Direct3D 11") {
++		m_d3d11 = new D3D11Renderer;
++		m_renderer = m_d3d11;
++		return;
++	}
++	#endif
+ 	m_renderer = new OpenGLRenderer;
+ }
+ 
+@@ -362,6 +372,28 @@ bool SDL2Window::initialize() {
+ 	
+ 	arx_assert(!m_displayModes.empty());
+ 	
++	#if ARX_HAVE_D3D11
++	if(m_d3d11) {
++		Uint32 windowFlags = getSDLFlagsForMode(m_mode.resolution, m_fullscreen);
++		windowFlags |= SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
++		m_window = SDL_CreateWindow(m_title.c_str(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++		                            m_mode.resolution.x, m_mode.resolution.y, windowFlags);
++		if(!m_window) {
++			LogError << "Could not create window: " << SDL_GetError();
++			return false;
++		}
++		SDL_ShowWindow(m_window);
++		SDL_ShowCursor(SDL_DISABLE);
++		m_renderer->initialize();
++		onCreate();
++		onToggleFullscreen(m_fullscreen);
++		updateSize(true);
++		onShow(true);
++		onFocus(true);
++		return m_renderer->isInitialized();
++	}
++	#endif
++	
+ 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+ 	
+ 	#if ARX_PLATFORM == ARX_PLATFORM_WIN32
+@@ -597,6 +629,12 @@ void SDL2Window::setTitle(const std::string & title) {
+ }
+ 
+ bool SDL2Window::setVSync(int vsync) {
++	#if ARX_HAVE_D3D11
++	if(m_d3d11) {
++		m_vsync = vsync;
++		return true;
++	}
++	#endif
+ 	if(m_window && SDL_GL_SetSwapInterval(vsync) != 0) {
+ 		if(vsync != 0 && vsync != 1) {
+ 			return setVSync(1);
+@@ -714,6 +752,21 @@ void SDL2Window::updateSize(bool force) {
+ 	}
+ 	
+ 	if(force || m_mode.resolution != oldMode.resolution) {
++		#if ARX_HAVE_D3D11
++		if(m_d3d11) {
++			SDL_SysWMinfo info;
++			SDL_VERSION(&info.version);
++			if(SDL_GetWindowWMInfo(m_window, &info)) {
++				#if SDL_VIDEO_DRIVER_WINRT
++				void * window = info.info.winrt.window;
++				#else
++				// First member in both cases, but only declared if SDL was set up for that kind of window
++				void * window = info.info.win.window;
++				#endif
++				m_d3d11->setOutput(window, info.subsystem == SDL_SYSWM_WINRT, m_mode.resolution);
++			}
++		}
++		#endif
+ 		m_renderer->afterResize();
+ 		m_renderer->SetViewport(Rect(m_mode.resolution.x, m_mode.resolution.y));
+ 	}
+@@ -839,6 +892,12 @@ void SDL2Window::processEvents(bool waitForEvent) {
+ 
+ void SDL2Window::showFrame() {
+ 	ARX_PROFILE_FUNC();
++	#if ARX_HAVE_D3D11
++	if(m_d3d11) {
++		m_d3d11->present(m_vsync);
++		return;
++	}
++	#endif
+ 	SDL_GL_SwapWindow(m_window);
+ }
+ 
+diff --git a/src/window/SDL2Window.h b/src/window/SDL2Window.h
+index a6a52ad..2b39efe 100644
+--- a/src/window/SDL2Window.h
++++ b/src/window/SDL2Window.h
+@@ -87,6 +87,9 @@ private:
+ 	SDL_GLContext m_glcontext;
+ 	
+ 	SDL2InputBackend * m_input;
++	#if ARX_HAVE_D3D11
++	class D3D11Renderer * m_d3d11 = nullptr;
++	#endif
+ 	
+ 	MinimizeSetting m_minimizeOnFocusLost;
+ 	MinimizeSetting m_allowScreensaver;

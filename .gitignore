@@ -1,0 +1,8 @@
+/src/
+/vcpkg/
+/build/
+/pkg/
+/out/
+__pycache__/
+*.pfx
+*.cer
